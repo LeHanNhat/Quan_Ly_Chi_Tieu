@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Nhật ký chi tiêu</title>
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#f3f5f8;--card:#fff;--ink:#1d2939;--mute:#667085;--line:#cfd6e0;--head:#334257;--red:#a11d1d}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#141a23;--card:#1d2531;--ink:#e8ecf2;--mute:#9aa6b8;--line:#384557;--head:#263245;--red:#ff8d85}}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:480px;background:var(--bg);color:var(--ink);font:16px/1.4 "Be Vietnam Pro",system-ui,sans-serif;padding-bottom:90px}
+header{background:var(--head);color:#fff;padding:calc(16px + env(safe-area-inset-top)) 18px 18px}
+header b{display:block;font-size:34px}
+header input{width:auto;margin-left:8px;padding:4px 8px}
+main{padding:16px}
+label,fieldset{display:block;margin:0 0 14px;padding:0;border:0;color:var(--mute);font-size:14px}
+input,select,textarea{display:block;width:100%;margin-top:4px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:16px}
+header input{display:inline}
+#tien{font-size:36px;font-weight:700;color:var(--red);text-align:right;border-width:0 0 3px;border-radius:0;background:none}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
+.chips label{margin:0;position:relative}
+.chips input{position:absolute;opacity:0}
+.chips span{display:block;padding:9px 13px;border:1px solid var(--line);border-radius:20px;background:var(--card);color:var(--ink)}
+.chips input:checked+span{background:var(--head);color:#fff}
+.chips input:focus-visible+span{outline:3px solid #5b8def}
+button{font:600 16px "Be Vietnam Pro",system-ui,sans-serif;border:0;border-radius:8px;padding:13px;cursor:pointer}
+#save,#login{width:100%;background:var(--head);color:#fff}
+#login{background:#fff;color:#1d2939;margin-top:10px}
+button:disabled{opacity:.5}
+h2{font-size:13px;color:var(--mute);margin:16px 0 6px}
+.row{display:flex;justify-content:space-between;gap:12px;background:var(--card);padding:12px;border-bottom:1px solid var(--line)}
+.row span{display:block;font-size:13px;color:var(--mute)}
+.row strong{white-space:nowrap;color:var(--red)}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;background:none;color:var(--mute);border-radius:0}
+nav button[aria-current]{color:var(--ink);box-shadow:inset 0 3px var(--ink)}
+#msg{position:fixed;left:16px;right:16px;bottom:76px;background:#101828;color:#fff;padding:12px;border-radius:8px}
+#msg:empty{display:none}
+</style>
+</head>
+<body>
+<header>
+  <small id="st">Đang tải…</small>
+  <div>Tổng chi <input type="month" id="mon" aria-label="Tháng"></div>
+  <b id="total">0 ₫</b>
+  <button id="login" hidden>Đăng nhập Microsoft</button>
+</header>
+<main>
+<form id="f">
+  <label>Số tiền (VND)<input id="tien" inputmode="numeric" placeholder="0" required></label>
+  <label>Ngày chi<input type="date" id="ngay" required></label>
+  <label>Danh mục<select id="dm"></select></label>
+  <label>Nội dung chi tiêu<input id="nd" required></label>
+  <fieldset><legend>Phương thức</legend><div class="chips" id="pt"></div></fieldset>
+  <label>Ghi chú<textarea id="gc" rows="2"></textarea></label>
+  <button id="save">Lưu khoản chi</button>
+</form>
+<section id="his" hidden></section>
+</main>
+<nav><button data-v="f" aria-current="page">Ghi mới</button><button data-v="his">Lịch sử</button></nav>
+<div id="msg" role="status"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.28.1/lib/msal-browser.min.js"></script>
+<script>
+// ===== CẤU HÌNH: sửa 2 dòng này =====
+const CLIENT_ID = "";                      // Application (client) ID; để trống = xem thử
+const FILE = "Documents/ChiTieu.xlsx";     // đường dẫn file trong OneDrive
+
+const $ = s => document.querySelector(s);
+const demo = !CLIENT_ID, scopes = ["Files.ReadWrite"], EPOCH = Date.UTC(1899,11,30);
+const ITEM = `https://graph.microsoft.com/v1.0/me/drive/root:/${encodeURI(FILE)}`;
+const HEADS = ["stt","ngày chi","danh mục","nội dung","số tiền","phương thức","ghi chú"];
+let rows = [], pca, account, timer;
+
+const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset()*6e4).toISOString().slice(0,10); };
+const toSerial = s => (Date.parse(s) - EPOCH) / 864e5;
+const toIso = v => typeof v === "number"
+  ? new Date(EPOCH + Math.floor(v)*864e5).toISOString().slice(0,10)
+  : String(v).split("/").reverse().map(x => x.padStart(2,"0")).join("-");
+const num = v => typeof v === "number" ? v : Number(String(v).replace(/\D/g,"")) || 0;
+const money = n => Math.round(n).toLocaleString("vi-VN") + " ₫";
+const esc = s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+const used = r => r.slice(1,5).some(Boolean);
+const all = (n,t) => [...n.getElementsByTagNameNS("*",t)];
+const colNum = ref => [...ref.match(/^[A-Z]+/)[0]].reduce((n,c) => n*26 + c.charCodeAt(0)-64, 0);
+function toast(t){ $("#msg").textContent = t; clearTimeout(timer); timer = setTimeout(() => $("#msg").textContent = "", 6000); }
+
+async function token(){
+  try { return (await pca.acquireTokenSilent({scopes, account})).accessToken; }
+  catch(e){ if (e instanceof msal.InteractionRequiredAuthError) await pca.acquireTokenRedirect({scopes, account}); throw e; }
+}
+async function graph(url, opt = {}){
+  const r = await fetch(url, {...opt, cache:"no-store", headers:{Authorization:"Bearer " + await token(), ...opt.headers}});
+  if (!r.ok) throw new Error([409,412,423].includes(r.status) ? "file đang mở hoặc vừa bị sửa. Đóng Excel rồi thử lại."
+    : r.status === 404 ? "không thấy file " + FILE : "OneDrive báo lỗi " + r.status);
+  return r.json();
+}
+async function openBook(){
+  const item = await graph(ITEM);
+  const res = await fetch(item["@microsoft.graph.downloadUrl"], {cache:"no-store"});
+  if (!res.ok) throw new Error("không tải được file.");
+  const zip = await JSZip.loadAsync(await res.arrayBuffer());
+  const read = async p => zip.file(p) ? new DOMParser().parseFromString(await zip.file(p).async("string"), "application/xml") : null;
+  const write = (p,d) => zip.file(p, new XMLSerializer().serializeToString(d));
+  const sst = await read("xl/sharedStrings.xml");
+  const strings = sst ? all(sst,"si").map(si => all(si,"t").map(t => t.textContent).join("")) : [];
+  const value = c => {
+    if (!c) return "";
+    const t = c.getAttribute("t");
+    if (t === "inlineStr") return all(c,"t").map(x => x.textContent).join("");
+    const v = all(c,"v")[0]?.textContent;
+    return v === undefined ? "" : t === "s" ? strings[v] : t ? v : Number(v);
+  };
+  for (const f of zip.file(/^xl\/worksheets\/[^\/]+\.xml$/)) {
+    const doc = await read(f.name);
+    for (const head of all(doc,"row")) {
+      const cells = all(head,"c");
+      const cols = HEADS.map(h => cells.find(c => String(value(c)).normalize("NFC").trim().toLowerCase().startsWith(h))?.getAttribute("r").replace(/\d/g,""));
+      if (!cols.every(Boolean)) continue;
+      const hr = +head.getAttribute("r");
+      const rels = await read(f.name.replace("worksheets/","worksheets/_rels/") + ".rels");
+      let table;
+      for (const rel of rels ? all(rels,"Relationship") : []) {
+        if (!/\/table$/.test(rel.getAttribute("Type"))) continue;
+        const path = "xl/tables/" + rel.getAttribute("Target").split("/").pop();
+        const d = await read(path), root = d.documentElement;
+        const [a,b] = root.getAttribute("ref").split(":");
+        if (+a.replace(/\D/g,"") === hr) table = {path, doc:d, a, b, end:+b.replace(/\D/g,""), totals:+root.getAttribute("totalsRowCount") || 0};
+      }
+      const map = new Map(all(doc,"c").map(c => [c.getAttribute("r"), c]));
+      return {item, zip, read, write, value, path:f.name, doc, map, cols, hr, table};
+    }
+  }
+  throw new Error("không thấy dòng tiêu đề STT, Ngày chi… trong file.");
+}
+function rowsOf(b){
+  const last = b.table ? b.table.end - b.table.totals : Math.max(b.hr, ...all(b.doc,"row").map(r => +r.getAttribute("r")));
+  const out = [];
+  for (let r = b.hr+1; r <= last; r++) out.push(b.cols.map(col => b.value(b.map.get(col+r))));
+  return out;
+}
+async function load(){
+  if (!demo) rows = rowsOf(await openBook());
+  render();
+}
+async function dateStyle(b, c){   // ô ngày đang là General thì đổi sang định dạng ngày
+  const st = await b.read("xl/styles.xml");
+  const xfs = all(st,"cellXfs")[0], list = all(xfs,"xf"), s = +c.getAttribute("s") || 0;
+  if (+list[s].getAttribute("numFmtId")) return;
+  const x = list[s].cloneNode(true);
+  x.setAttribute("numFmtId","14"); x.setAttribute("applyNumberFormat","1");
+  xfs.appendChild(x); xfs.setAttribute("count", list.length+1);
+  c.setAttribute("s", list.length);
+  b.write("xl/styles.xml", st);
+}
+async function save(v){
+  if (demo) { rows.push([rows.length+1, ...v]); return; }
+  const b = await openBook(), data = rowsOf(b), t = b.table, {doc} = b;
+  let i = data.findIndex(r => !used(r));
+  if (i < 0) i = data.length;
+  const r = b.hr + 1 + i, values = [Math.max(0, ...data.map(x => +x[0] || 0)) + 1, ...v];
+  if (i === data.length) {
+    if (t?.totals) throw new Error("hãy tắt Total Row của bảng trong Excel.");
+    if (b.cols.some(col => b.value(b.map.get(col+r)) !== "")) throw new Error(`dòng ${r} ngay dưới bảng đang có dữ liệu.`);
+  }
+  const make = tag => doc.createElementNS(doc.documentElement.namespaceURI, tag);
+  const sheetData = all(doc,"sheetData")[0];
+  let row = all(sheetData,"row").find(x => +x.getAttribute("r") === r);
+  if (!row) {
+    row = make("row"); row.setAttribute("r", r);
+    sheetData.insertBefore(row, all(sheetData,"row").find(x => +x.getAttribute("r") > r) || null);
+  }
+  for (const [k,col] of b.cols.entries()) {
+    let c = b.map.get(col+r);
+    if (k === 0 && c && (all(c,"f").length || b.value(c) !== "")) continue;  // giữ STT có sẵn
+    if (!c) {
+      c = make("c"); c.setAttribute("r", col+r);
+      const s = r-1 > b.hr && b.map.get(col+(r-1))?.getAttribute("s");
+      if (s) c.setAttribute("s", s);
+      row.insertBefore(c, all(row,"c").find(x => colNum(x.getAttribute("r")) > colNum(col)) || null);
+    }
+    c.replaceChildren(); c.removeAttribute("t");
+    const val = values[k];
+    if (typeof val === "number") { const e = make("v"); e.textContent = val; c.appendChild(e); }
+    else if (val) {
+      c.setAttribute("t","inlineStr");
+      const is = make("is"), e = make("t");
+      e.setAttributeNS("http://www.w3.org/XML/1998/namespace","xml:space","preserve");
+      e.textContent = val; is.appendChild(e); c.appendChild(is);
+    }
+    if (k === 1) await dateStyle(b, c);
+  }
+  if (t && r > t.end) {
+    const ref = t.a + ":" + t.b.replace(/\d+/, r), root = t.doc.documentElement;
+    root.setAttribute("ref", ref);
+    all(root,"autoFilter")[0]?.setAttribute("ref", ref);
+    b.write(t.path, t.doc);
+  }
+  const wb = await b.read("xl/workbook.xml");
+  all(wb,"calcPr")[0]?.setAttribute("fullCalcOnLoad","1");  // để Excel tính lại tổng
+  b.write("xl/workbook.xml", wb);
+  b.write(b.path, doc);
+  await graph(`https://graph.microsoft.com/v1.0/me/drive/items/${b.item.id}/content`, {method:"PUT",
+    headers:{"If-Match":b.item.eTag, "Content-Type":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
+    body: await b.zip.generateAsync({type:"blob", compression:"DEFLATE"})});
+}
+function render(){
+  const list = rows.filter(used).map(r => ({d:toIso(r[1]), r}))
+    .filter(x => x.d.startsWith($("#mon").value)).reverse().sort((a,b) => b.d.localeCompare(a.d));
+  $("#total").textContent = money(list.reduce((s,x) => s + num(x.r[4]), 0));
+  let last = "";
+  $("#his").innerHTML = list.map(({d,r}) => {
+    const h = d !== last ? `<h2>${d.split("-").reverse().join("/")}</h2>` : ""; last = d;
+    return h + `<div class="row"><div><b>${esc(r[3])}</b><span>${esc([r[2],r[5],r[6]].filter(Boolean).join(", "))}</span></div><strong>${money(num(r[4]))}</strong></div>`;
+  }).join("") || "<p>Chưa có khoản chi trong tháng này. Chọn “Ghi mới” để thêm.</p>";
+  const cur = $("#dm").value;
+  const cats = new Set(["Ăn uống","Đi lại","Mua sắm","Hóa đơn","Nhà ở","Sức khỏe","Giải trí","Khác", ...rows.map(r => r[2]).filter(Boolean)]);
+  $("#dm").innerHTML = [...cats].map(c => `<option>${esc(c)}</option>`).join("");
+  if (cur) $("#dm").value = cur;
+}
+
+$("#pt").innerHTML = ["Tiền mặt","Chuyển khoản","Thẻ","Ví điện tử"]
+  .map((p,i) => `<label><input type="radio" name="pt" value="${p}" ${i?"":"checked"}><span>${p}</span></label>`).join("");
+$("#tien").oninput = e => { const n = num(e.target.value); e.target.value = n ? n.toLocaleString("vi-VN") : ""; };
+$("#mon").onchange = render;
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.removeAttribute("aria-current"));
+  b.setAttribute("aria-current","page");
+  $("#f").hidden = b.dataset.v !== "f"; $("#his").hidden = b.dataset.v !== "his";
+});
+$("#f").onsubmit = async e => {
+  e.preventDefault();
+  if (!demo && !account) return toast("Hãy đăng nhập Microsoft trước.");
+  const amount = num($("#tien").value);
+  if (!amount) return toast("Nhập số tiền lớn hơn 0.");
+  $("#save").disabled = true;
+  try {
+    await save([toSerial($("#ngay").value), $("#dm").value, $("#nd").value.trim(), amount,
+      $("[name=pt]:checked").value, $("#gc").value.trim()]);
+    $("#tien").value = $("#nd").value = $("#gc").value = "";
+    toast(demo ? "Đã lưu thử (chưa ghi vào Excel)." : "Đã lưu khoản chi.");
+    await load().catch(() => toast("Đã lưu, nhưng chưa tải lại được lịch sử."));
+  } catch(err) { toast("Chưa lưu được: " + err.message); }
+  $("#save").disabled = false;
+};
+
+(async () => {
+  $("#ngay").value = today(); $("#mon").value = today().slice(0,7);
+  if (demo) {
+    rows = [[1, toSerial(today()), "Ăn uống", "Cơm trưa", 45000, "Tiền mặt", ""]];
+    $("#st").textContent = "Xem thử, chưa nối OneDrive"; return render();
+  }
+  render();
+  try {
+    pca = new msal.PublicClientApplication({
+      auth:{clientId:CLIENT_ID, authority:"https://login.microsoftonline.com/consumers", redirectUri:location.origin + location.pathname},
+      cache:{cacheLocation:"localStorage"}});
+    await pca.initialize();
+    account = (await pca.handleRedirectPromise())?.account || pca.getAllAccounts()[0];
+    if (!account) {
+      $("#st").textContent = "Chưa đăng nhập"; $("#login").hidden = false;
+      $("#login").onclick = () => pca.loginRedirect({scopes});
+      return;
+    }
+    await load(); $("#st").textContent = "Đã nối với OneDrive";
+  } catch(err) { $("#st").textContent = "Chưa tải được dữ liệu"; toast(err.message); }
+})();
+</script>
+</body>
+</html>
